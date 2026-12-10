@@ -120,9 +120,11 @@ namespace myApp {
     public:
         std::array<Vector3, 3> vertices;
         std::array<Vector3, 3> normals;
+        Color colour;
 
         Face(const std::array<Vector3, 3>& vertexArray,
-             const std::array<Vector3, 3>& normalArray) : vertices(vertexArray), normals(normalArray) {
+             const std::array<Vector3, 3>& normalArray,
+             Color color) : vertices(vertexArray), normals(normalArray), colour{color} {
         }
         std::array<Vector3, 3> transform(const Mat4& m) const {
             std::array<Vector3, 3> newVertices = vertices;
@@ -131,6 +133,36 @@ namespace myApp {
             }
             return newVertices;
         }
+    };
+
+    class Figure{
+    public:
+        Vector3 position{};
+        float angleX = 0.0f;
+        float angleY = 0.0f;
+        float angleZ = 0.0f;
+
+        Figure() = default;
+        Figure(const std::vector<Face>& figureFaces) : faces(figureFaces) {
+        }
+
+        std::vector<Face> worldFaces() const { //transforms to world space
+            Mat4 rotation = rot({0.0f, 0.0f, 1.0f}, angleZ) * rot({0.0f, 1.0f, 0.0f}, angleY) * rot({1.0f, 0.0f, 0.0f}, angleX);
+            Mat4 model = translate(position.x, position.y, position.z) * rotation;
+
+            std::vector<Face> result;
+            for (const auto& face : faces) {
+                Face newFace = face;
+                newFace.vertices = face.transform(model);
+                for (auto& normal : newFace.normals) {
+                    normal = rotation * normal;
+                }
+                result.push_back(newFace);
+            }
+            return result;
+        }
+    private:
+        std::vector<Face> faces;
     };
 
     class Camera {
@@ -181,54 +213,64 @@ namespace myApp {
         void clear(){
             std::memset(static_cast<void*>(pixels.data()), 0, pixels.size() * sizeof(Color));
         }
-        void draw(Face & face, Camera& camera) {
+        void draw(Figure& figure, Camera& camera) {
             Mat4 projection = camera.projection(static_cast<float>(width) / static_cast<float>(height));
-            auto vertices = face.transform(camera.view());
-            for (auto& vert : vertices) {
-                if (vert.z >= -camera.nearPlane) {
-                    return;
-                }
-                vert = projection * vert;
-                vert.x = static_cast<float>(width) / 2.0f + vert.x * static_cast<float>(width) / 2.0f;
-                vert.y = static_cast<float>(height) / 2.0f - vert.y * static_cast<float>(height) / 2.0f; // минус для разворота y оси вверх
-            }
-            float x1 = vertices[0].x;
-            float y1 = vertices[0].y;
-            float x2 = vertices[1].x;
-            float y2 = vertices[1].y;
-            float x3 = vertices[2].x;
-            float y3 = vertices[2].y;
-
-            int minX = std::max(0, static_cast<int>(std::floor(std::min({x1, x2, x3}))));
-            int maxX = std::min(width - 1, static_cast<int>(std::ceil(std::max({x1, x2, x3}))));
-            int minY = std::max(0, static_cast<int>(std::floor(std::min({y1, y2, y3}))));
-            int maxY = std::min(height - 1, static_cast<int>(std::ceil(std::max({y1, y2, y3}))));
-
-            if (minX > maxX || minY > maxY) {
-                return;
-            }
-
-            float n12x = -(y2 - y1); // нормали 
-            float n12y = x2 - x1;
-            float n23x = -(y3 - y2);
-            float n23y = x3 - x2;
-            float n31x = -(y1 - y3);
-            float n31y = x1 - x3;
-
-            for (int y = minY; y <= maxY; ++y) {
-                for (int x = minX; x <= maxX; ++x) {
-                    float px = static_cast<float>(x) + 0.5f;
-                    float py = static_cast<float>(y) + 0.5f;
-
-                    float d1 = n12x * (px - x1) + n12y * (py - y1);
-                    float d2 = n23x * (px - x2) + n23y * (py - y2);
-                    float d3 = n31x * (px - x3) + n31y * (py - y3);
-
-                    if ((d1 >= 0.0f && d2 >= 0.0f && d3 >= 0.0f) || (d1 <= 0.0f && d2 <= 0.0f && d3 <= 0.0f)) {
-                        pixels[y * width + x] = Color{255, 255, 255, 255};
+            Mat4 view = camera.view();
+            for (auto& face: figure.worldFaces()){
+                auto vertices = face.transform(view);
+                bool behindCamera = false;
+                for (auto& vert : vertices) {
+                    if (vert.z >= -camera.nearPlane) {
+                        behindCamera = true;
+                        break;
                     }
                 }
-            }
+                if (behindCamera) {
+                    continue;
+                }
+                for (auto& vert : vertices) {
+                    vert = projection * vert;
+                    vert.x = static_cast<float>(width) / 2.0f + vert.x * static_cast<float>(width) / 2.0f;
+                    vert.y = static_cast<float>(height) / 2.0f - vert.y * static_cast<float>(height) / 2.0f; // минус для разворота y оси вверх
+                }
+                float x1 = vertices[0].x;
+                float y1 = vertices[0].y;
+                float x2 = vertices[1].x;
+                float y2 = vertices[1].y;
+                float x3 = vertices[2].x;
+                float y3 = vertices[2].y;
+
+                int minX = std::max(0, static_cast<int>(std::floor(std::min({x1, x2, x3}))));
+                int maxX = std::min(width - 1, static_cast<int>(std::ceil(std::max({x1, x2, x3}))));
+                int minY = std::max(0, static_cast<int>(std::floor(std::min({y1, y2, y3}))));
+                int maxY = std::min(height - 1, static_cast<int>(std::ceil(std::max({y1, y2, y3}))));
+
+                if (minX > maxX || minY > maxY) {
+                    continue;
+                }
+
+                float n12x = -(y2 - y1); // нормали 
+                float n12y = x2 - x1;
+                float n23x = -(y3 - y2);
+                float n23y = x3 - x2;
+                float n31x = -(y1 - y3);
+                float n31y = x1 - x3;
+
+                for (int y = minY; y <= maxY; ++y) {
+                    for (int x = minX; x <= maxX; ++x) {
+                        float px = static_cast<float>(x) + 0.5f;
+                        float py = static_cast<float>(y) + 0.5f;
+
+                        float d1 = n12x * (px - x1) + n12y * (py - y1);
+                        float d2 = n23x * (px - x2) + n23y * (py - y2);
+                        float d3 = n31x * (px - x3) + n31y * (py - y3);
+
+                        if ((d1 >= 0.0f && d2 >= 0.0f && d3 >= 0.0f) || (d1 <= 0.0f && d2 <= 0.0f && d3 <= 0.0f)) {
+                            pixels[y * width + x] = face.colour;
+                        }
+                    }
+                }
+            } 
         }
 
         //Загрузка на экран - код Raylib, к нашей задаче не относится.
@@ -270,10 +312,25 @@ public:
 
     myApp::ZBuffer zBuffer;
     myApp::Camera camera;
-    myApp::Face testFace{
-        {myApp::Vector3{-200.0f, -125.0f, -400.0f}, myApp::Vector3{200.0f, -125.0f, -400.0f}, myApp::Vector3{0.0f, 125.0f, -400.0f}},
-        {myApp::Vector3{0.0f, 0.0f, 1.0f}, myApp::Vector3{0.0f, 0.0f, 1.0f}, myApp::Vector3{0.0f, 0.0f, 1.0f}}
-    };
+    static myApp::Figure makeTestPyramid() {
+        myApp::Vector3 base0{-200.0f, -125.0f, -300.0f};
+        myApp::Vector3 base1{200.0f, -125.0f, -300.0f};
+        myApp::Vector3 base2{200.0f, -125.0f, -500.0f};
+        myApp::Vector3 base3{-200.0f, -125.0f, -500.0f};
+        myApp::Vector3 apex{0.0f, 125.0f, -400.0f};
+        std::array<myApp::Vector3, 3> normals{myApp::Vector3{0.0f, 0.0f, 1.0f}, myApp::Vector3{0.0f, 0.0f, 1.0f}, myApp::Vector3{0.0f, 0.0f, 1.0f}};
+
+        std::vector<myApp::Face> faces;
+        faces.push_back(myApp::Face{{base0, base1, base2}, normals, myApp::Color{80, 80, 80, 255}});
+        faces.push_back(myApp::Face{{base0, base2, base3}, normals, myApp::Color{110, 110, 110, 255}});
+        faces.push_back(myApp::Face{{base2, base3, apex}, normals, myApp::Color{200, 80, 230, 255}});
+        faces.push_back(myApp::Face{{base1, base2, apex}, normals, myApp::Color{230, 180, 60, 255}});
+        faces.push_back(myApp::Face{{base3, base0, apex}, normals, myApp::Color{150, 230, 90, 255}});
+        faces.push_back(myApp::Face{{base0, base1, apex}, normals, myApp::Color{60, 130, 220, 255}});
+        return myApp::Figure(faces);
+    }
+
+    myApp::Figure testFigure{makeTestPyramid()};
 
     App() : zBuffer(WINDOW_WIDTH, WINDOW_HEIGHT) {
         InitWindow(WINDOW_WIDTH, WINDOW_HEIGHT, "raylib template");
@@ -317,7 +374,7 @@ public:
 
     void draw() {
         zBuffer.clear();
-        zBuffer.draw(testFace, camera);
+        zBuffer.draw(testFigure, camera);
         zBuffer.blit();
     }
 };
