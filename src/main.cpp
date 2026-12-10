@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <numbers>
 #include <cstring>
 #include <vector>
 #include <cstdint>
@@ -38,6 +39,83 @@ namespace myApp {
         }
     };
 
+    class Mat4 {
+    public:
+        std::array<std::array<float, 4>, 4> m{{
+            {1.0f, 0.0f, 0.0f, 0.0f},
+            {0.0f, 1.0f, 0.0f, 0.0f},
+            {0.0f, 0.0f, 1.0f, 0.0f},
+            {0.0f, 0.0f, 0.0f, 1.0f}
+        }};
+
+        Mat4() = default;
+        Mat4(const std::array<std::array<float, 4>, 4>& values) : m(values) {
+        }
+
+        Mat4 operator*(const Mat4& other) const {
+            Mat4 result;
+            for (int i = 0; i < 4; ++i) {
+                for (int j = 0; j < 4; ++j) {
+                    float sum = 0.0f;
+                    for (int k = 0; k < 4; ++k) {
+                        sum += m[i][k] * other.m[k][j];
+                    }
+                    result.m[i][j] = sum;
+                }
+            }
+            return result;
+        }
+
+        Vector3 operator*(const Vector3& v) const {
+            float x = m[0][0] * v.x + m[0][1] * v.y + m[0][2] * v.z + m[0][3];
+            float y = m[1][0] * v.x + m[1][1] * v.y + m[1][2] * v.z + m[1][3];
+            float z = m[2][0] * v.x + m[2][1] * v.y + m[2][2] * v.z + m[2][3];
+            float w = m[3][0] * v.x + m[3][1] * v.y + m[3][2] * v.z + m[3][3];
+
+            if (w != 0.0f && w != 1.0f) {
+                return Vector3{x / w, y / w, z / w};
+            }
+            return Vector3{x, y, z};
+        }
+    };
+
+    Mat4 rot(Vector3 axis, float angle) {
+        float length = std::sqrt(axis.x * axis.x + axis.y * axis.y + axis.z * axis.z);
+        float x = axis.x / length;
+        float y = axis.y / length;
+        float z = axis.z / length;
+
+        float a = angle * std::numbers::pi_v<float> / 180.0f;
+        float c = std::cos(a);
+        float s = std::sin(a);
+        float t = 1.0f - c;
+
+        return Mat4{{{
+            {c + x * x * t, x * y * t - z * s, x * z * t + y * s, 0.0f},
+            {x * y * t + z * s, c + y * y * t, y * z * t - x * s, 0.0f},
+            {x * z * t - y * s, y * z * t + x * s, c + z * z * t, 0.0f},
+            {0.0f, 0.0f, 0.0f, 1.0f}
+        }}};
+    }
+
+    Mat4 translate(float x, float y, float z) {
+        return Mat4{{{
+            {1.0f, 0.0f, 0.0f, x},
+            {0.0f, 1.0f, 0.0f, y},
+            {0.0f, 0.0f, 1.0f, z},
+            {0.0f, 0.0f, 0.0f, 1.0f}
+        }}};
+    }
+
+    Mat4 scale(float x, float y, float z) {
+        return Mat4{{{
+            {x, 0.0f, 0.0f, 0.0f},
+            {0.0f, y, 0.0f, 0.0f},
+            {0.0f, 0.0f, z, 0.0f},
+            {0.0f, 0.0f, 0.0f, 1.0f}
+        }}};
+    }
+
     class Face {
     public:
         std::array<Vector3, 3> vertices;
@@ -45,6 +123,30 @@ namespace myApp {
 
         Face(const std::array<Vector3, 3>& vertexArray,
              const std::array<Vector3, 3>& normalArray) : vertices(vertexArray), normals(normalArray) {
+        }
+        std::array<Vector3, 3> transform(const Mat4& m) const {
+            std::array<Vector3, 3> newVertices = vertices;
+            for (auto& vert : newVertices) {
+                vert = m * vert;
+            }
+            return newVertices;
+        }
+    };
+
+    class Camera {
+    public:
+        Vector3 position{};
+        float angleX = 0.0f;
+        float angleY = 0.0f;
+        float angleZ = 0.0f;
+
+        Camera() = default;
+        Camera(Vector3 cameraPosition, float ax, float ay, float az) : position(cameraPosition), angleX(ax), angleY(ay), angleZ(az) {
+        }
+
+        Mat4 view() const {
+            Mat4 rotation = rot({1.0f, 0.0f, 0.0f}, -angleX) * rot({0.0f, 1.0f, 0.0f}, -angleY) * rot({0.0f, 0.0f, 1.0f}, -angleZ);
+            return rotation * translate(-position.x, -position.y, -position.z);
         }
     };
 
@@ -65,13 +167,18 @@ namespace myApp {
         void clear(){
             std::memset(static_cast<void*>(pixels.data()), 0, pixels.size() * sizeof(Color));
         }
-        void draw(Face & face) {
-            float x1 = face.vertices[0].x;
-            float y1 = face.vertices[0].y;
-            float x2 = face.vertices[1].x;
-            float y2 = face.vertices[1].y;
-            float x3 = face.vertices[2].x;
-            float y3 = face.vertices[2].y;
+        void draw(Face & face, Camera& camera) {
+            auto vertices = face.transform(camera.view());
+            for (auto& vert : vertices) {
+                vert.x = static_cast<float>(width) / 2.0f + vert.x;
+                vert.y = static_cast<float>(height) / 2.0f - vert.y;
+            }
+            float x1 = vertices[0].x;
+            float y1 = vertices[0].y;
+            float x2 = vertices[1].x;
+            float y2 = vertices[1].y;
+            float x3 = vertices[2].x;
+            float y3 = vertices[2].y;
 
             int minX = std::max(0, static_cast<int>(std::floor(std::min({x1, x2, x3}))));
             int maxX = std::min(width - 1, static_cast<int>(std::ceil(std::max({x1, x2, x3}))));
@@ -134,7 +241,7 @@ namespace myApp {
         Texture2D texture{}; //текстура для вывода на экран
         bool textureLoaded = false;
     };
-    
+
 }
 
 class App {
@@ -143,8 +250,9 @@ public:
     int WINDOW_HEIGHT = 450;
 
     myApp::ZBuffer zBuffer;
+    myApp::Camera camera;
     myApp::Face testFace{
-        {myApp::Vector3{200.0f, 350.0f, 0.0f}, myApp::Vector3{600.0f, 350.0f, 0.0f}, myApp::Vector3{400.0f, 100.0f, 0.0f}},
+        {myApp::Vector3{-200.0f, -125.0f, 0.0f}, myApp::Vector3{200.0f, -125.0f, 0.0f}, myApp::Vector3{0.0f, 125.0f, 0.0f}},
         {myApp::Vector3{0.0f, 0.0f, 1.0f}, myApp::Vector3{0.0f, 0.0f, 1.0f}, myApp::Vector3{0.0f, 0.0f, 1.0f}}
     };
 
@@ -165,7 +273,7 @@ public:
     }
 
     void draw() {
-        zBuffer.draw(testFace);
+        zBuffer.draw(testFace, camera);
         zBuffer.blit();
     }
 };
