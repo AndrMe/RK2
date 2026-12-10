@@ -3,6 +3,7 @@
 #include <cmath>
 #include <numbers>
 #include <cstring>
+#include <limits>
 #include <vector>
 #include <cstdint>
 
@@ -37,7 +38,35 @@ namespace myApp {
         Vector3 operator-(const Vector3& other) const {
             return Vector3(x - other.x, y - other.y, z - other.z);
         }
+
+        float dot(const Vector3& other) const {
+            return x * other.x + y * other.y + z * other.z;
+        }
+
+        Vector3 cross(const Vector3& other) const {
+            return Vector3{y * other.z - z * other.y, z * other.x - x * other.z, x * other.y - y * other.x};
+        }
     };
+
+    Vector3 norm2d(const Vector3& p1, const Vector3& p2) {
+        return Vector3{-(p2.y - p1.y), p2.x - p1.x, 0.0f};
+    }
+
+    bool isInner(const Vector3& n12, const Vector3& n23, const Vector3& n31, const Vector3& p1, const Vector3& p2, const Vector3& p3, const Vector3& point) {
+        float d1 = n12.dot(point - p1);
+        float d2 = n23.dot(point - p2);
+        float d3 = n31.dot(point - p3);
+        return (d1 >= 0.0f && d2 >= 0.0f && d3 >= 0.0f) || (d1 <= 0.0f && d2 <= 0.0f && d3 <= 0.0f);
+    }
+
+    float getZ(const Vector3& p1, const Vector3& p2, const Vector3& p3, float x, float y) {
+        Vector3 n = (p2 - p1).cross(p3 - p1);
+        float d = -n.dot(p1);
+        if (std::abs(n.z) < 1e-12f) {
+            return std::numeric_limits<float>::infinity();
+        }
+        return -(n.x * x + n.y * y + d) / n.z;
+    }
 
     class Mat4 {
     public:
@@ -201,17 +230,21 @@ namespace myApp {
         int width = 0;
         int height = 0;
         std::vector<Color> pixels{}; //Только для хранения массива пикселя и blit его на экран
+        std::vector<float> zVec{};
 
         ZBuffer() {
         }
         ZBuffer(int iwidth, int iheight) : width{iwidth}, height{iheight} {
             pixels.resize(width * height);
-            for (auto& pixel: pixels){
-                pixel = Color{0, 121, 241, 255};
+            zVec.resize(width * height);
+            for (std::size_t i = 0; i < pixels.size(); ++i){
+                pixels[i] = Color{0, 121, 241, 255};
+                zVec[i] = std::numeric_limits<float>::infinity();
             }
         }
         void clear(){
             std::memset(static_cast<void*>(pixels.data()), 0, pixels.size() * sizeof(Color));
+            std::fill(zVec.begin(), zVec.end(), std::numeric_limits<float>::infinity());
         }
         void draw(Figure& figure, Camera& camera) {
             Mat4 projection = camera.projection(static_cast<float>(width) / static_cast<float>(height));
@@ -249,24 +282,23 @@ namespace myApp {
                     continue;
                 }
 
-                float n12x = -(y2 - y1); // нормали 
-                float n12y = x2 - x1;
-                float n23x = -(y3 - y2);
-                float n23y = x3 - x2;
-                float n31x = -(y1 - y3);
-                float n31y = x1 - x3;
+                Vector3 n12 = norm2d(vertices[0], vertices[1]); // нормали 
+                Vector3 n23 = norm2d(vertices[1], vertices[2]);
+                Vector3 n31 = norm2d(vertices[2], vertices[0]);
 
                 for (int y = minY; y <= maxY; ++y) {
                     for (int x = minX; x <= maxX; ++x) {
                         float px = static_cast<float>(x) + 0.5f;
                         float py = static_cast<float>(y) + 0.5f;
 
-                        float d1 = n12x * (px - x1) + n12y * (py - y1);
-                        float d2 = n23x * (px - x2) + n23y * (py - y2);
-                        float d3 = n31x * (px - x3) + n31y * (py - y3);
-
-                        if ((d1 >= 0.0f && d2 >= 0.0f && d3 >= 0.0f) || (d1 <= 0.0f && d2 <= 0.0f && d3 <= 0.0f)) {
-                            pixels[y * width + x] = face.colour;
+                        Vector3 point{px, py, 0.0f};
+                        if (isInner(n12, n23, n31, vertices[0], vertices[1], vertices[2], point)) {
+                            float pz = getZ(vertices[0], vertices[1], vertices[2], px, py);
+                            int index = y * width + x;
+                            if (pz < zVec[index]) {
+                                zVec[index] = pz;
+                                pixels[index] = face.colour;
+                            }
                         }
                     }
                 }
@@ -321,12 +353,12 @@ public:
         std::array<myApp::Vector3, 3> normals{myApp::Vector3{0.0f, 0.0f, 1.0f}, myApp::Vector3{0.0f, 0.0f, 1.0f}, myApp::Vector3{0.0f, 0.0f, 1.0f}};
 
         std::vector<myApp::Face> faces;
-        faces.push_back(myApp::Face{{base0, base1, base2}, normals, myApp::Color{80, 80, 80, 255}});
-        faces.push_back(myApp::Face{{base0, base2, base3}, normals, myApp::Color{110, 110, 110, 255}});
-        faces.push_back(myApp::Face{{base2, base3, apex}, normals, myApp::Color{200, 80, 230, 255}});
+        faces.push_back(myApp::Face{{base0, base1, apex}, normals, myApp::Color{60, 130, 220, 255}});
         faces.push_back(myApp::Face{{base1, base2, apex}, normals, myApp::Color{230, 180, 60, 255}});
         faces.push_back(myApp::Face{{base3, base0, apex}, normals, myApp::Color{150, 230, 90, 255}});
-        faces.push_back(myApp::Face{{base0, base1, apex}, normals, myApp::Color{60, 130, 220, 255}});
+        faces.push_back(myApp::Face{{base2, base3, apex}, normals, myApp::Color{200, 80, 230, 255}});
+        faces.push_back(myApp::Face{{base0, base1, base2}, normals, myApp::Color{80, 80, 80, 255}});
+        faces.push_back(myApp::Face{{base0, base2, base3}, normals, myApp::Color{110, 110, 110, 255}});
         return myApp::Figure(faces);
     }
 
