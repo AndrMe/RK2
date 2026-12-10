@@ -1,3 +1,4 @@
 _build/
 third-party/
 _deps-cache/
+.vscode
