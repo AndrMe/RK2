@@ -72,6 +72,33 @@ namespace myApp {
         return -(n.x * x + n.y * y + d) / n.z;
     }
 
+    std::pair<Vector3, Vector3> interpolate(const Vector3& p1, const Vector3& p2, const Vector3& p3, const Vector3& w1, const Vector3& w2, const Vector3& w3, const Vector3& n1, const Vector3& n2, const Vector3& n3, const Vector3& point) {
+        Vector3 ab = p2 - p1;
+        Vector3 ac = p3 - p1;
+        Vector3 ap = point - p1;
+
+        float abab = ab.x * ab.x + ab.y * ab.y;
+        float acac = ac.x * ac.x + ac.y * ac.y;
+        float abac = ab.x * ac.x + ab.y * ac.y;
+        float apab = ap.x * ab.x + ap.y * ab.y;
+        float apac = ap.x * ac.x + ap.y * ac.y;
+        float den = abab * acac - abac * abac;
+        if (std::abs(den) < 1e-12f) {
+            return {w1, Vector3{0.0f, 0.0f, 0.0f}};
+        }
+
+        float u = (apab * acac - apac * abac) / den;
+        float v = (apac * abab - apab * abac) / den;
+
+        Vector3 position{w1.x + (w2.x - w1.x) * u + (w3.x - w1.x) * v, w1.y + (w2.y - w1.y) * u + (w3.y - w1.y) * v, w1.z + (w2.z - w1.z) * u + (w3.z - w1.z) * v};
+        Vector3 normal{n1.x + (n2.x - n1.x) * u + (n3.x - n1.x) * v, n1.y + (n2.y - n1.y) * u + (n3.y - n1.y) * v, n1.z + (n2.z - n1.z) * u + (n3.z - n1.z) * v};
+        float length = std::sqrt(normal.dot(normal));
+        if (length > 1e-12f) {
+            normal = Vector3{normal.x / length, normal.y / length, normal.z / length};
+        }
+        return {position, normal};
+    }
+
     class Mat4 {
     public:
         std::array<std::array<float, 4>, 4> m{{
@@ -462,13 +489,6 @@ namespace myApp {
                 if (behindCamera) {
                     continue;
                 }
-                Vector3 faceNormal = (face.vertices[1] - face.vertices[0]).cross(face.vertices[2] - face.vertices[0]);
-                float faceNormalLength = std::sqrt(faceNormal.dot(faceNormal));
-                if (faceNormalLength > 1e-12f) {
-                    faceNormal = Vector3{faceNormal.x / faceNormalLength, faceNormal.y / faceNormalLength, faceNormal.z / faceNormalLength};
-                }
-                Vector3 faceCenter{(face.vertices[0].x + face.vertices[1].x + face.vertices[2].x) / 3.0f, (face.vertices[0].y + face.vertices[1].y + face.vertices[2].y) / 3.0f, (face.vertices[0].z + face.vertices[1].z + face.vertices[2].z) / 3.0f};
-                Color shadedColor = light.getColor(face.colour, faceNormal, faceCenter, camera.position);
                 for (auto& vert : vertices) {
                     vert = projection * vert;
                     vert.x = static_cast<float>(width) / 2.0f + vert.x * static_cast<float>(width) / 2.0f;
@@ -504,8 +524,9 @@ namespace myApp {
                             float pz = getZ(vertices[0], vertices[1], vertices[2], px, py);
                             int index = y * width + x;
                             if (pz < zVec[index]) {
+                                auto [worldPos, normal] = interpolate(vertices[0], vertices[1], vertices[2], face.vertices[0], face.vertices[1], face.vertices[2], face.normals[0], face.normals[1], face.normals[2], point);
                                 zVec[index] = pz;
-                                pixels[index] = shadedColor;
+                                pixels[index] = light.getColor(face.colour, normal, worldPos, camera.position);
                             }
                         }
                     }
