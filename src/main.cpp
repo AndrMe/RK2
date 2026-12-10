@@ -1,9 +1,13 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <fstream>
 #include <numbers>
 #include <cstring>
 #include <limits>
+#include <sstream>
+#include <string>
+#include <utility>
 #include <vector>
 #include <cstdint>
 
@@ -164,6 +168,141 @@ namespace myApp {
         }
     };
 
+    void fixWinding(std::vector<Face>& faces) {
+        float volume = 0.0f;
+        for (auto& face : faces) {
+            volume += face.vertices[0].dot(face.vertices[1].cross(face.vertices[2]));
+        }
+        if (volume < 0.0f) {
+            for (auto& face : faces) {
+                std::swap(face.vertices[1], face.vertices[2]);
+                std::swap(face.normals[1], face.normals[2]);
+            }
+        }
+    }
+
+    std::vector<Face> loadObj(const std::string& filename) {
+        std::vector<Vector3> vertices;
+        std::vector<Vector3> normals;
+        std::vector<Face> faces;
+
+        auto resolveIndex = [](int index, std::size_t count) {
+            return index > 0 ? index - 1 : static_cast<int>(count) + index;
+        };
+
+        std::ifstream in(filename);
+        std::string line;
+        while (std::getline(in, line)) {
+            std::stringstream ss(line);
+            std::string prefix;
+            if (!(ss >> prefix)) {
+                continue;
+            }
+            if (prefix == "v") {
+                float x = 0.0f;
+                float y = 0.0f;
+                float z = 0.0f;
+                ss >> x >> y >> z;
+                vertices.push_back(Vector3{x, y, z});
+            } else if (prefix == "vn") {
+                float x = 0.0f;
+                float y = 0.0f;
+                float z = 0.0f;
+                ss >> x >> y >> z;
+                normals.push_back(Vector3{x, y, z});
+            } else if (prefix == "f") {
+                std::vector<int> idx;
+                std::vector<int> nidx;
+                std::string token;
+                while (ss >> token) {
+                    std::stringstream tokenStream(token);
+                    std::string vertexPart;
+                    std::getline(tokenStream, vertexPart, '/');
+                    int vertexIndex = resolveIndex(std::stoi(vertexPart), vertices.size());
+                    idx.push_back(vertexIndex);
+
+                    std::string texturePart;
+                    std::string normalPart;
+                    int normalIndex = -1;
+                    if (std::getline(tokenStream, texturePart, '/') && std::getline(tokenStream, normalPart, '/') && !normalPart.empty()) {
+                        normalIndex = resolveIndex(std::stoi(normalPart), normals.size());
+                    } else if (normals.size() == vertices.size()) {
+                        normalIndex = vertexIndex;
+                    }
+                    nidx.push_back(normalIndex);
+                }
+
+                for (std::size_t i = 1; i + 1 < idx.size(); ++i) {
+                    int tri[3] = {idx[0], idx[i], idx[i + 1]};
+                    bool valid = true;
+                    for (int id : tri) {
+                        if (id < 0 || static_cast<std::size_t>(id) >= vertices.size()) {
+                            valid = false;
+                        }
+                    }
+                    if (!valid) {
+                        continue;
+                    }
+
+                    std::array<Vector3, 3> triVertices{vertices[tri[0]], vertices[tri[1]], vertices[tri[2]]};
+                    std::array<Vector3, 3> triNormals{};
+                    bool hasNormals = nidx[0] >= 0 && nidx[i] >= 0 && nidx[i + 1] >= 0;
+                    if (hasNormals) {
+                        int triNormalsIdx[3] = {nidx[0], nidx[i], nidx[i + 1]};
+                        for (int j = 0; j < 3; ++j) {
+                            if (static_cast<std::size_t>(triNormalsIdx[j]) >= normals.size()) {
+                                hasNormals = false;
+                            }
+                        }
+                        if (hasNormals) {
+                            triNormals = {normals[triNormalsIdx[0]], normals[triNormalsIdx[1]], normals[triNormalsIdx[2]]};
+                        }
+                    }
+                    faces.push_back(Face(triVertices, triNormals, Color{150, 250, 155, 255}));
+                }
+            }
+        }
+
+        fixWinding(faces);
+        return faces;
+    }
+
+    std::vector<Face> fitAndPlace(const std::vector<Face>& faces, float targetSize, const Vector3& center) {
+        if (faces.empty()) {
+            return faces;
+        }
+
+        Vector3 mins = faces[0].vertices[0];
+        Vector3 maxs = mins;
+        for (const auto& face : faces) {
+            for (const auto& vert : face.vertices) {
+                mins.x = std::min(mins.x, vert.x);
+                mins.y = std::min(mins.y, vert.y);
+                mins.z = std::min(mins.z, vert.z);
+                maxs.x = std::max(maxs.x, vert.x);
+                maxs.y = std::max(maxs.y, vert.y);
+                maxs.z = std::max(maxs.z, vert.z);
+            }
+        }
+
+        Vector3 mid{(mins.x + maxs.x) / 2.0f, (mins.y + maxs.y) / 2.0f, (mins.z + maxs.z) / 2.0f};
+        float maxSize = std::max({maxs.x - mins.x, maxs.y - mins.y, maxs.z - mins.z});
+        if (maxSize < 1e-6f) {
+            return faces;
+        }
+        float factor = targetSize / maxSize;
+
+        std::vector<Face> result;
+        for (const auto& face : faces) {
+            Face newFace = face;
+            for (auto& vert : newFace.vertices) {
+                vert = Vector3{(vert.x - mid.x) * factor + center.x, (vert.y - mid.y) * factor + center.y, (vert.z - mid.z) * factor + center.z};
+            }
+            result.push_back(newFace);
+        }
+        return result;
+    }
+
     class Figure{
     public:
         Vector3 position{};
@@ -224,6 +363,7 @@ namespace myApp {
             }}};
         }
     };
+
 
     class ZBuffer {
     public:
@@ -344,25 +484,7 @@ public:
 
     myApp::ZBuffer zBuffer;
     myApp::Camera camera;
-    static myApp::Figure makeTestPyramid() {
-        myApp::Vector3 base0{-200.0f, -125.0f, -300.0f};
-        myApp::Vector3 base1{200.0f, -125.0f, -300.0f};
-        myApp::Vector3 base2{200.0f, -125.0f, -500.0f};
-        myApp::Vector3 base3{-200.0f, -125.0f, -500.0f};
-        myApp::Vector3 apex{0.0f, 125.0f, -400.0f};
-        std::array<myApp::Vector3, 3> normals{myApp::Vector3{0.0f, 0.0f, 1.0f}, myApp::Vector3{0.0f, 0.0f, 1.0f}, myApp::Vector3{0.0f, 0.0f, 1.0f}};
-
-        std::vector<myApp::Face> faces;
-        faces.push_back(myApp::Face{{base0, base1, apex}, normals, myApp::Color{60, 130, 220, 255}});
-        faces.push_back(myApp::Face{{base1, base2, apex}, normals, myApp::Color{230, 180, 60, 255}});
-        faces.push_back(myApp::Face{{base3, base0, apex}, normals, myApp::Color{150, 230, 90, 255}});
-        faces.push_back(myApp::Face{{base2, base3, apex}, normals, myApp::Color{200, 80, 230, 255}});
-        faces.push_back(myApp::Face{{base0, base1, base2}, normals, myApp::Color{80, 80, 80, 255}});
-        faces.push_back(myApp::Face{{base0, base2, base3}, normals, myApp::Color{110, 110, 110, 255}});
-        return myApp::Figure(faces);
-    }
-
-    myApp::Figure testFigure{makeTestPyramid()};
+    myApp::Figure testFigure{myApp::fitAndPlace(myApp::loadObj("teapot.obj"), 250.0f, myApp::Vector3{0.0f, 0.0f, -400.0f})};
 
     App() : zBuffer(WINDOW_WIDTH, WINDOW_HEIGHT) {
         InitWindow(WINDOW_WIDTH, WINDOW_HEIGHT, "raylib template");
