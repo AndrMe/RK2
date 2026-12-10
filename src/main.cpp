@@ -364,6 +364,67 @@ namespace myApp {
         }
     };
 
+    class Light{
+    public:
+        Vector3 position{};
+        Color color{255, 255, 255, 255};
+
+        Light() = default;
+        Light(Vector3 lightPosition, Color lightColor) : position(lightPosition), color(lightColor) {
+        }
+
+        Color getColor(Color baseColor, Vector3 normal, Vector3 worldPos, Vector3 camPos) const {
+            const float ambient = 0.19f;
+            const float Ibase = 0.6f;
+            const float lightScale = 600.0f;
+            const float falloffPower = 1.5f;
+            const float alphaPower = 4.0f;
+
+            Vector3 n = normal;
+            float normalLength = std::sqrt(normal.dot(normal));
+            if (normalLength > 1e-12f) {
+                n = Vector3{normal.x / normalLength, normal.y / normalLength, normal.z / normalLength};
+            }
+
+            Vector3 toLight = position - worldPos;
+            float distance = std::sqrt(toLight.dot(toLight));
+            Vector3 l{};
+            if (distance > 1e-12f) {
+                l = Vector3{toLight.x / distance, toLight.y / distance, toLight.z / distance};
+            }
+
+            Vector3 lo{-l.x, -l.y, -l.z};
+            float cosAlpha = std::max(0.0f, n.dot(l));
+
+            float reflectedDot = n.dot(lo);
+            Vector3 reflected{lo.x - 2.0f * reflectedDot * n.x, lo.y - 2.0f * reflectedDot * n.y, lo.z - 2.0f * reflectedDot * n.z};
+
+            Vector3 toCam = camPos - worldPos;
+            float camDistance = std::sqrt(toCam.dot(toCam));
+            Vector3 v{};
+            if (camDistance > 1e-12f) {
+                v = Vector3{toCam.x / camDistance, toCam.y / camDistance, toCam.z / camDistance};
+            }
+            float cosBeta = std::max(0.0f, reflected.dot(v));
+
+            float attenuation = 0.0f;
+            if (distance > 1e-12f) {
+                attenuation = 1.0f / std::pow(distance / lightScale, falloffPower);
+            }
+            float spec = std::pow(cosAlpha, alphaPower) * cosBeta * attenuation;
+            float diffuse = Ibase * cosAlpha;
+
+            // Комбинация всех трех методов, I0- ambient, I*cos(alpha) - diffuse, I*cos(alpha)^a*cos(beta)*1/d^k - spec.
+            auto shade = [&](uint8_t baseChannel, uint8_t lightChannel) {
+                float lightNorm = static_cast<float>(lightChannel) / 255.0f;
+                float shaded = static_cast<float>(baseChannel) * (ambient * lightNorm + diffuse * lightNorm) + static_cast<float>(lightChannel) * Ibase * spec;
+                return static_cast<uint8_t>(std::clamp(shaded, 0.0f, 255.0f));
+            };
+
+            return Color{shade(baseColor.r, color.r), shade(baseColor.g, color.g), shade(baseColor.b, color.b), 255};
+        }
+    };
+
 
     class ZBuffer {
     public:
@@ -386,7 +447,7 @@ namespace myApp {
             std::memset(static_cast<void*>(pixels.data()), 0, pixels.size() * sizeof(Color));
             std::fill(zVec.begin(), zVec.end(), std::numeric_limits<float>::infinity());
         }
-        void draw(Figure& figure, Camera& camera) {
+        void draw(Figure& figure, Camera& camera, const Light& light) {
             Mat4 projection = camera.projection(static_cast<float>(width) / static_cast<float>(height));
             Mat4 view = camera.view();
             for (auto& face: figure.worldFaces()){
@@ -401,6 +462,13 @@ namespace myApp {
                 if (behindCamera) {
                     continue;
                 }
+                Vector3 faceNormal = (face.vertices[1] - face.vertices[0]).cross(face.vertices[2] - face.vertices[0]);
+                float faceNormalLength = std::sqrt(faceNormal.dot(faceNormal));
+                if (faceNormalLength > 1e-12f) {
+                    faceNormal = Vector3{faceNormal.x / faceNormalLength, faceNormal.y / faceNormalLength, faceNormal.z / faceNormalLength};
+                }
+                Vector3 faceCenter{(face.vertices[0].x + face.vertices[1].x + face.vertices[2].x) / 3.0f, (face.vertices[0].y + face.vertices[1].y + face.vertices[2].y) / 3.0f, (face.vertices[0].z + face.vertices[1].z + face.vertices[2].z) / 3.0f};
+                Color shadedColor = light.getColor(face.colour, faceNormal, faceCenter, camera.position);
                 for (auto& vert : vertices) {
                     vert = projection * vert;
                     vert.x = static_cast<float>(width) / 2.0f + vert.x * static_cast<float>(width) / 2.0f;
@@ -437,7 +505,7 @@ namespace myApp {
                             int index = y * width + x;
                             if (pz < zVec[index]) {
                                 zVec[index] = pz;
-                                pixels[index] = face.colour;
+                                pixels[index] = shadedColor;
                             }
                         }
                     }
@@ -484,6 +552,7 @@ public:
 
     myApp::ZBuffer zBuffer;
     myApp::Camera camera;
+    myApp::Light light{myApp::Vector3{-200.0f, 250.0f, -100.0f}, myApp::Color{255, 255, 255, 255}};
     myApp::Figure testFigure{myApp::fitAndPlace(myApp::loadObj("teapot.obj"), 250.0f, myApp::Vector3{0.0f, 0.0f, -400.0f})};
 
     App() : zBuffer(WINDOW_WIDTH, WINDOW_HEIGHT) {
@@ -528,7 +597,7 @@ public:
 
     void draw() {
         zBuffer.clear();
-        zBuffer.draw(testFigure, camera);
+        zBuffer.draw(testFigure, camera, light);
         zBuffer.blit();
     }
 };
