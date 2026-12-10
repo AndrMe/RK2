@@ -139,6 +139,9 @@ namespace myApp {
         float angleX = 0.0f;
         float angleY = 0.0f;
         float angleZ = 0.0f;
+        float fov = 60.0f;
+        float nearPlane = 1.0f;
+        float farPlane = 1000.0f;
 
         Camera() = default;
         Camera(Vector3 cameraPosition, float ax, float ay, float az) : position(cameraPosition), angleX(ax), angleY(ay), angleZ(az) {
@@ -147,6 +150,17 @@ namespace myApp {
         Mat4 view() const {
             Mat4 rotation = rot({1.0f, 0.0f, 0.0f}, -angleX) * rot({0.0f, 1.0f, 0.0f}, -angleY) * rot({0.0f, 0.0f, 1.0f}, -angleZ);
             return rotation * translate(-position.x, -position.y, -position.z);
+        }
+
+        Mat4 projection(float aspect) const {
+            float f = 1.0f / std::tan(fov * std::numbers::pi_v<float> / 360.0f);
+
+            return Mat4{{{
+                {f / aspect, 0.0f, 0.0f, 0.0f},
+                {0.0f, f, 0.0f, 0.0f},
+                {0.0f, 0.0f, (farPlane + nearPlane) / (nearPlane - farPlane), (2.0f * farPlane * nearPlane) / (nearPlane - farPlane)},
+                {0.0f, 0.0f, -1.0f, 0.0f}
+            }}};
         }
     };
 
@@ -168,10 +182,15 @@ namespace myApp {
             std::memset(static_cast<void*>(pixels.data()), 0, pixels.size() * sizeof(Color));
         }
         void draw(Face & face, Camera& camera) {
+            Mat4 projection = camera.projection(static_cast<float>(width) / static_cast<float>(height));
             auto vertices = face.transform(camera.view());
             for (auto& vert : vertices) {
-                vert.x = static_cast<float>(width) / 2.0f + vert.x;
-                vert.y = static_cast<float>(height) / 2.0f - vert.y;
+                if (vert.z >= -camera.nearPlane) {
+                    return;
+                }
+                vert = projection * vert;
+                vert.x = static_cast<float>(width) / 2.0f + vert.x * static_cast<float>(width) / 2.0f;
+                vert.y = static_cast<float>(height) / 2.0f - vert.y * static_cast<float>(height) / 2.0f; // минус для разворота y оси вверх
             }
             float x1 = vertices[0].x;
             float y1 = vertices[0].y;
@@ -252,7 +271,7 @@ public:
     myApp::ZBuffer zBuffer;
     myApp::Camera camera;
     myApp::Face testFace{
-        {myApp::Vector3{-200.0f, -125.0f, 0.0f}, myApp::Vector3{200.0f, -125.0f, 0.0f}, myApp::Vector3{0.0f, 125.0f, 0.0f}},
+        {myApp::Vector3{-200.0f, -125.0f, -400.0f}, myApp::Vector3{200.0f, -125.0f, -400.0f}, myApp::Vector3{0.0f, 125.0f, -400.0f}},
         {myApp::Vector3{0.0f, 0.0f, 1.0f}, myApp::Vector3{0.0f, 0.0f, 1.0f}, myApp::Vector3{0.0f, 0.0f, 1.0f}}
     };
 
@@ -263,6 +282,7 @@ public:
 
     void run() {
         while (!WindowShouldClose()) {
+            this->update();
             BeginDrawing();
             ClearBackground(BLACK);
             this->draw();
@@ -272,7 +292,31 @@ public:
         CloseWindow();
     }
 
+    void update() {
+        float speed = 100.0f * GetFrameTime();
+
+        if (IsKeyDown(KEY_A)) {
+            camera.position.x -= speed;
+        }
+        if (IsKeyDown(KEY_D)) {
+            camera.position.x += speed;
+        }
+        if (IsKeyDown(KEY_W)) {
+            camera.position.y += speed;
+        }
+        if (IsKeyDown(KEY_S)) {
+            camera.position.y -= speed;
+        }
+        if (IsKeyDown(KEY_E)) {
+            camera.position.z -= speed;
+        }
+        if (IsKeyDown(KEY_Q)) {
+            camera.position.z += speed;
+        }
+    }
+
     void draw() {
+        zBuffer.clear();
         zBuffer.draw(testFace, camera);
         zBuffer.blit();
     }
