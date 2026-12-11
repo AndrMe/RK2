@@ -72,7 +72,7 @@ namespace myApp {
         return -(n.x * x + n.y * y + d) / n.z;
     }
 
-    std::pair<Vector3, Vector3> interpolate(const Vector3& p1, const Vector3& p2, const Vector3& p3, const Vector3& w1, const Vector3& w2, const Vector3& w3, const Vector3& n1, const Vector3& n2, const Vector3& n3, const Vector3& point) {
+    std::pair<Vector3, Vector3> interpolate(const Vector3& p1, const Vector3& p2, const Vector3& p3, const Vector3& w1, const Vector3& w2, const Vector3& w3, const Vector3& n1, const Vector3& n2, const Vector3& n3, float invW1, float invW2, float invW3, const Vector3& point) {
         Vector3 ab = p2 - p1;
         Vector3 ac = p3 - p1;
         Vector3 ap = point - p1;
@@ -89,6 +89,13 @@ namespace myApp {
 
         float u = (apab * acac - apac * abac) / den;
         float v = (apac * abab - apab * abac) / den;
+
+        float correctedSum = (1.0f - u - v) * invW1 + u * invW2 + v * invW3;
+        if (std::abs(correctedSum) < 1e-12f) {
+            return {w1, Vector3{0.0f, 0.0f, 0.0f}};
+        }
+        u = u * invW2 / correctedSum;
+        v = v * invW3 / correctedSum;
 
         Vector3 position{w1.x + (w2.x - w1.x) * u + (w3.x - w1.x) * v, w1.y + (w2.y - w1.y) * u + (w3.y - w1.y) * v, w1.z + (w2.z - w1.z) * u + (w3.z - w1.z) * v};
         Vector3 normal{n1.x + (n2.x - n1.x) * u + (n3.x - n1.x) * v, n1.y + (n2.y - n1.y) * u + (n3.y - n1.y) * v, n1.z + (n2.z - n1.z) * u + (n3.z - n1.z) * v};
@@ -330,6 +337,45 @@ namespace myApp {
         return result;
     }
 
+    bool raycastShadow(const Vector3& origin, const Vector3& lightPos, const std::vector<Face>& faces, int skipIndex) {
+        Vector3 direction = lightPos - origin;
+        float maxDistance = std::sqrt(direction.dot(direction));
+        if (maxDistance < 1e-12f) {
+            return false;
+        }
+        direction = Vector3{direction.x / maxDistance, direction.y / maxDistance, direction.z / maxDistance};
+
+        for (std::size_t i = 0; i < faces.size(); ++i) {
+            if (static_cast<int>(i) == skipIndex) {
+                continue;
+            }
+            const auto& face = faces[i];
+            Vector3 edge1 = face.vertices[1] - face.vertices[0];
+            Vector3 edge2 = face.vertices[2] - face.vertices[0];
+            Vector3 pvec = direction.cross(edge2);
+            float det = edge1.dot(pvec);
+            if (std::abs(det) < 1e-12f) {
+                continue;
+            }
+            float invDet = 1.0f / det;
+            Vector3 tvec = origin - face.vertices[0];
+            float u = tvec.dot(pvec) * invDet;
+            if (u < 0.0f || u > 1.0f) {
+                continue;
+            }
+            Vector3 qvec = tvec.cross(edge1);
+            float v = direction.dot(qvec) * invDet;
+            if (v < 0.0f || u + v > 1.0f) {
+                continue;
+            }
+            float t = edge2.dot(qvec) * invDet;
+            if (t > 0.1f && t < maxDistance) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     class Figure{
     public:
         Vector3 position{};
@@ -400,10 +446,10 @@ namespace myApp {
         Light(Vector3 lightPosition, Color lightColor) : position(lightPosition), color(lightColor) {
         }
 
-        Color getColor(Color baseColor, Vector3 normal, Vector3 worldPos, Vector3 camPos) const {
+        Color getColor(Color baseColor, Vector3 normal, Vector3 worldPos, Vector3 camPos, bool shadowed) const {
             const float ambient = 0.19f;
             const float Ibase = 0.6f;
-            const float lightScale = 600.0f;
+            const float lightScale = 175.0f;
             const float falloffPower = 1.5f;
             const float alphaPower = 4.0f;
 
@@ -440,6 +486,10 @@ namespace myApp {
             }
             float spec = std::pow(cosAlpha, alphaPower) * cosBeta * attenuation;
             float diffuse = Ibase * cosAlpha;
+            if (shadowed) {
+                diffuse = 0.0f;
+                spec = 0.0f;
+            }
 
             // Комбинация всех трех методов, I0- ambient, I*cos(alpha) - diffuse, I*cos(alpha)^a*cos(beta)*1/d^k - spec.
             auto shade = [&](uint8_t baseChannel, uint8_t lightChannel) {
@@ -474,10 +524,17 @@ namespace myApp {
             std::memset(static_cast<void*>(pixels.data()), 0, pixels.size() * sizeof(Color));
             std::fill(zVec.begin(), zVec.end(), std::numeric_limits<float>::infinity());
         }
-        void draw(Figure& figure, Camera& camera, const Light& light) {
+        void draw(const std::vector<Figure>& figures, Camera& camera, const Light& light) {
             Mat4 projection = camera.projection(static_cast<float>(width) / static_cast<float>(height));
             Mat4 view = camera.view();
-            for (auto& face: figure.worldFaces()){
+            std::vector<Face> worldFaces;
+            for (const auto& figure : figures) {
+                for (auto& face : figure.worldFaces()) {
+                    worldFaces.push_back(std::move(face));
+                }
+            }
+            for (std::size_t faceIndex = 0; faceIndex < worldFaces.size(); ++faceIndex) {
+                auto& face = worldFaces[faceIndex];
                 auto vertices = face.transform(view);
                 bool behindCamera = false;
                 for (auto& vert : vertices) {
@@ -489,6 +546,7 @@ namespace myApp {
                 if (behindCamera) {
                     continue;
                 }
+                std::array<float, 3> invW{1.0f / -vertices[0].z, 1.0f / -vertices[1].z, 1.0f / -vertices[2].z};
                 for (auto& vert : vertices) {
                     vert = projection * vert;
                     vert.x = static_cast<float>(width) / 2.0f + vert.x * static_cast<float>(width) / 2.0f;
@@ -524,9 +582,11 @@ namespace myApp {
                             float pz = getZ(vertices[0], vertices[1], vertices[2], px, py);
                             int index = y * width + x;
                             if (pz < zVec[index]) {
-                                auto [worldPos, normal] = interpolate(vertices[0], vertices[1], vertices[2], face.vertices[0], face.vertices[1], face.vertices[2], face.normals[0], face.normals[1], face.normals[2], point);
+                                auto [worldPos, normal] = interpolate(vertices[0], vertices[1], vertices[2], face.vertices[0], face.vertices[1], face.vertices[2], face.normals[0], face.normals[1], face.normals[2], invW[0], invW[1], invW[2], point);
+                                Vector3 shadowOrigin{worldPos.x + normal.x * 1.0f, worldPos.y + normal.y * 1.0f, worldPos.z + normal.z * 1.0f};
+                                bool shadowed = raycastShadow(shadowOrigin, light.position, worldFaces, static_cast<int>(faceIndex));
                                 zVec[index] = pz;
-                                pixels[index] = light.getColor(face.colour, normal, worldPos, camera.position);
+                                pixels[index] = light.getColor(face.colour, normal, worldPos, camera.position, shadowed);
                             }
                         }
                     }
@@ -573,8 +633,23 @@ public:
 
     myApp::ZBuffer zBuffer;
     myApp::Camera camera;
-    myApp::Light light{myApp::Vector3{-200.0f, 250.0f, -100.0f}, myApp::Color{255, 255, 255, 255}};
-    myApp::Figure testFigure{myApp::fitAndPlace(myApp::loadObj("teapot.obj"), 250.0f, myApp::Vector3{0.0f, 0.0f, -400.0f})};
+    myApp::Light light{myApp::Vector3{-220.0f, 80.0f, -300.0f}, myApp::Color{255, 255, 255, 255}};
+    static std::vector<myApp::Figure> makeTestScene() {
+        auto teapotFaces = myApp::fitAndPlace(myApp::loadObj("teapot.obj"), 250.0f, myApp::Vector3{0.0f, 0.0f, -400.0f});
+
+        myApp::Vector3 ground0{-250.0f, -62.0f, -250.0f};
+        myApp::Vector3 ground1{250.0f, -62.0f, -250.0f};
+        myApp::Vector3 ground2{250.0f, -62.0f, -550.0f};
+        myApp::Vector3 ground3{-250.0f, -62.0f, -550.0f};
+        std::array<myApp::Vector3, 3> groundNormals{myApp::Vector3{0.0f, 1.0f, 0.0f}, myApp::Vector3{0.0f, 1.0f, 0.0f}, myApp::Vector3{0.0f, 1.0f, 0.0f}};
+        std::vector<myApp::Face> groundFaces;
+        groundFaces.push_back(myApp::Face{{ground0, ground1, ground2}, groundNormals, myApp::Color{120, 120, 120, 255}});
+        groundFaces.push_back(myApp::Face{{ground0, ground2, ground3}, groundNormals, myApp::Color{120, 120, 120, 255}});
+
+        return {myApp::Figure(teapotFaces), myApp::Figure(groundFaces)};
+    }
+
+    std::vector<myApp::Figure> scene{makeTestScene()};
 
     App() : zBuffer(WINDOW_WIDTH, WINDOW_HEIGHT) {
         InitWindow(WINDOW_WIDTH, WINDOW_HEIGHT, "raylib template");
@@ -618,8 +693,17 @@ public:
 
     void draw() {
         zBuffer.clear();
-        zBuffer.draw(testFigure, camera, light);
+        zBuffer.draw(scene, camera, light);
         zBuffer.blit();
+
+        myApp::Vector3 lightView = camera.view() * light.position;
+        if (lightView.z < -camera.nearPlane) {
+            myApp::Vector3 lightScreen = camera.projection(static_cast<float>(WINDOW_WIDTH) / static_cast<float>(WINDOW_HEIGHT)) * lightView;
+            int lightX = static_cast<int>(static_cast<float>(WINDOW_WIDTH) / 2.0f + lightScreen.x * static_cast<float>(WINDOW_WIDTH) / 2.0f);
+            int lightY = static_cast<int>(static_cast<float>(WINDOW_HEIGHT) / 2.0f - lightScreen.y * static_cast<float>(WINDOW_HEIGHT) / 2.0f);
+            ::DrawCircle(lightX, lightY, 6.0f, ::Color{light.color.r, light.color.g, light.color.b, light.color.a});
+            ::DrawCircle(lightX, lightY, 3.0f, ::Color{255, 220, 0, 255});
+        }
     }
 };
 
