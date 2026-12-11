@@ -15,7 +15,7 @@
 #include <cstdint>
 #include <cstddef>
 
-#include "raylib.h"
+#include "gif.h" // запись кадров в GIF (charlietangora/gif-h)
 
 namespace myApp {
     class Color{
@@ -810,34 +810,6 @@ namespace myApp {
             }
         }
 
-        //Загрузка на экран - код Raylib, к нашей задаче не относится.
-        void blit() {
-            if (!textureLoaded) {
-                ::Image image{};
-                image.data = pixels.data(); //загружаем наш массив
-                image.width = width;
-                image.height = height;
-                image.mipmaps = 1;
-                image.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
-
-                texture = ::LoadTextureFromImage(image);
-                textureLoaded = true;
-            } else {
-                ::UpdateTexture(texture, pixels.data());
-            }
-
-            ::DrawTexture(texture, 0, 0, {255,255,255,255});
-        }
-
-        void unload() {
-            if (textureLoaded) {
-                ::UnloadTexture(texture);
-                textureLoaded = false;
-            }
-        }
-        private:
-        Texture2D texture{}; //текстура для вывода на экран
-        bool textureLoaded = false;
     };
 
 }
@@ -878,8 +850,9 @@ std::vector<SceneSample> loadSceneSamples(const std::string& filename) {
 
 class App {
 public:
-    int WINDOW_WIDTH = 800;
-    int WINDOW_HEIGHT = 450;
+    static constexpr int GIF_WIDTH = 640;
+    static constexpr int GIF_HEIGHT = 360;
+    static constexpr const char* GIF_FILE = "out.gif";
 
     static constexpr const char* SHUTTLE_MODEL = "assets/cessna.obj";
     static constexpr const char* AIRFIELD_MODEL = "assets/airfield.obj";
@@ -889,16 +862,10 @@ public:
     myApp::ZBuffer zBuffer;
     myApp::Camera camera;
     myApp::Light light{myApp::Vector3{-220.0f, 80.0f, -300.0f}, myApp::Color{255, 255, 255, 255}};
-    std::vector<myApp::Figure> scene; // Первая фигура - шаттл, дальше статичное окружение.
+    std::vector<myApp::Figure> scene; // Первая фигура - самолёт, дальше статичное окружение.
     std::vector<SceneSample> samples;
-    std::size_t sampleIndex = 0;
-    float sampleClock = 0.0f;
-    float sampleDuration = 0.05f;
 
-    App() : zBuffer(WINDOW_WIDTH, WINDOW_HEIGHT), samples(loadSceneSamples(SAMPLES_FILE)) {
-        InitWindow(WINDOW_WIDTH, WINDOW_HEIGHT, "raylib template");
-        SetTargetFPS(60);
-
+    App() : zBuffer(GIF_WIDTH, GIF_HEIGHT), samples(loadSceneSamples(SAMPLES_FILE)) {
         scene.push_back(myApp::Figure(myApp::fitAndPlace(myApp::loadObj(SHUTTLE_MODEL), SHUTTLE_SIZE, myApp::Vector3{0.0f, 0.0f, 0.0f})));
         for (const auto& group : myApp::loadObjGroups(AIRFIELD_MODEL)) {
             scene.push_back(myApp::Figure(group.faces));
@@ -907,17 +874,14 @@ public:
         if (samples.empty()) {
             std::printf("no samples in %s\n", SAMPLES_FILE);
             std::fflush(stdout);
-        } else if (samples.size() > 1) {
-            sampleDuration = std::max(samples[1].time - samples[0].time, 0.001f);
         }
-        applySample();
     }
 
-    void applySample() {
-        if (samples.empty() || scene.empty()) {
+    void applySample(std::size_t index) {
+        if (scene.empty()) {
             return;
         }
-        const SceneSample& sample = samples[sampleIndex];
+        const SceneSample& sample = samples[index];
         scene[0].position = sample.shuttlePosition;
         scene[0].angleX = sample.shuttleAngleX;
         scene[0].angleY = sample.shuttleAngleY;
@@ -931,62 +895,45 @@ public:
         camera.angleZ = sample.cameraAngleZ;
     }
 
-    void run() {
-        int frameCount = 0;
-        float frameTimeSum = 0.0f;
-        while (!WindowShouldClose()) {
-            float dt = GetFrameTime();
-            this->update(dt);
-            BeginDrawing();
-            ClearBackground(BLACK);
-            this->draw();
-            EndDrawing();
-
-            frameTimeSum += dt;
-            ++frameCount;
-            if (frameTimeSum >= 1.0f) {
-                float average = frameTimeSum / static_cast<float>(frameCount);
-                std::printf("frame time: %.3f ms (%.1f fps)\n", static_cast<double>(average * 1000.0f), static_cast<double>(1.0f / average));
-                std::fflush(stdout);
-                frameCount = 0;
-                frameTimeSum = 0.0f;
-            }
-        }
-        zBuffer.unload();
-        CloseWindow();
-    }
-
-    void update(float dt) {
+    // Вместо вывода в окно: каждый отсчёт рисуется в буфер и пишется кадром в GIF.
+    void renderToGif() {
         if (samples.empty()) {
             return;
         }
-        sampleClock += dt;
-        while (sampleClock >= sampleDuration) {
-            sampleClock -= sampleDuration;
-            sampleIndex = (sampleIndex + 1) % samples.size();
-        }
-        applySample();
-    }
 
-    void draw() {
-        zBuffer.clear();
-        zBuffer.draw(scene, camera, light);
-        zBuffer.blit();
-
-        myApp::Vector3 lightView = camera.view() * light.position;
-        if (lightView.z < -camera.nearPlane) {
-            myApp::Vector3 lightScreen = camera.projection(static_cast<float>(WINDOW_WIDTH) / static_cast<float>(WINDOW_HEIGHT)) * lightView;
-            int lightX = static_cast<int>(static_cast<float>(WINDOW_WIDTH) / 2.0f + lightScreen.x * static_cast<float>(WINDOW_WIDTH) / 2.0f);
-            int lightY = static_cast<int>(static_cast<float>(WINDOW_HEIGHT) / 2.0f - lightScreen.y * static_cast<float>(WINDOW_HEIGHT) / 2.0f);
-            ::DrawCircle(lightX, lightY, 6.0f, ::Color{light.color.r, light.color.g, light.color.b, light.color.a});
-            ::DrawCircle(lightX, lightY, 3.0f, ::Color{255, 220, 0, 255});
+        uint32_t frameDelay = 5; // задержка кадра в сотых долях секунды
+        if (samples.size() > 1) {
+            float step = std::max(samples[1].time - samples[0].time, 0.01f);
+            frameDelay = static_cast<uint32_t>(std::lround(static_cast<double>(step) * 100.0));
         }
+
+        GifWriter writer{};
+        // Ненулевая задержка в GifBegin включает блок NETSCAPE: GIF играет по кругу.
+        if (!GifBegin(&writer, GIF_FILE, static_cast<uint32_t>(GIF_WIDTH), static_cast<uint32_t>(GIF_HEIGHT), frameDelay, 8, true)) {
+            std::printf("cannot open %s for writing\n", GIF_FILE);
+            std::fflush(stdout);
+            return;
+        }
+
+        for (std::size_t i = 0; i < samples.size(); ++i) {
+            applySample(i);
+            zBuffer.clear();
+            zBuffer.draw(scene, camera, light);
+            GifWriteFrame(&writer, reinterpret_cast<const uint8_t*>(zBuffer.pixels.data()),
+                          static_cast<uint32_t>(GIF_WIDTH), static_cast<uint32_t>(GIF_HEIGHT), frameDelay, 8, true);
+            std::printf("frame %d/%d\n", static_cast<int>(i + 1), static_cast<int>(samples.size()));
+            std::fflush(stdout);
+        }
+
+        GifEnd(&writer);
+        std::printf("wrote %s: %d frames, %u ms per frame\n", GIF_FILE, static_cast<int>(samples.size()), frameDelay * 10u);
+        std::fflush(stdout);
     }
 };
 
 int main() {
     App app;
-    app.run();
+    app.renderToGif();
 
     return 0;
 }

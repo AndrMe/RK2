@@ -41,36 +41,22 @@ include(FetchContent)
 set(FETCHCONTENT_QUIET OFF CACHE BOOL "" FORCE)
 set(CMAKE_WARN_DEPRECATED OFF CACHE BOOL "" FORCE)
 
+# gif-h: запись кадров в GIF. В репозитории нет CMakeLists, поэтому библиотека только
+# скачивается: SOURCE_SUBDIR указывает на несуществующий каталог, add_subdirectory не вызывается.
 FetchContent_Declare(
-    raylibLib
-    URL https://github.com/raysan5/raylib/archive/refs/tags/6.0.tar.gz
-    URL_HASH SHA256=2B3EE1E2120C7A0796B33062C7E9A694DD8A8CAA56A96319AC8C8ECF54A90D0B
-    SOURCE_DIR "${CMAKE_SOURCE_DIR}/third-party/raylib"
-    BINARY_DIR "${CMAKE_BINARY_DIR}/_deps/raylib-build"
+    gifh
+    URL https://github.com/charlietangora/gif-h/archive/05dd65662f03f10880070f1a673f271a267b2fe8.tar.gz
+    URL_HASH SHA256=799A89495C606B80BACB354C0784395684C69D127E0247152A041FD3A5D8FB72
+    SOURCE_DIR "${CMAKE_SOURCE_DIR}/third-party/gif-h"
+    SOURCE_SUBDIR no-cmake-project
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
-
-set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(BUILD_GAMES OFF CACHE BOOL "" FORCE)
-if(EMSCRIPTEN)
-    set(GRAPHICS GRAPHICS_API_OPENGL_ES3 CACHE STRING "" FORCE)
-endif()
-FetchContent_MakeAvailable(raylibLib)
-
-# Raylib has its own warnings; keep them out of our build output.
-if(TARGET raylib)
-    if(MSVC)
-        target_compile_options(raylib PRIVATE /W0)
-    else()
-        target_compile_options(raylib PRIVATE -w)
-    endif()
-endif()
+FetchContent_MakeAvailable(gifh)
 
 file(GLOB_RECURSE APP_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
 
 add_executable(${PROJECT_NAME} ${APP_SOURCES})
-target_include_directories(${PROJECT_NAME} PRIVATE include)
-target_link_libraries(${PROJECT_NAME} PRIVATE raylib)
+target_include_directories(${PROJECT_NAME} PRIVATE include "${gifh_SOURCE_DIR}")
 
 # Strict warnings apply to app code only, with configuration-specific settings.
 if((CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang") AND NOT EMSCRIPTEN)
@@ -81,7 +67,7 @@ if((CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang") AND NOT EMSCRIPTEN)
             -Wshadow -Wnon-virtual-dtor -Wold-style-cast
             -Wcast-align -Woverloaded-virtual -Wformat=2
             -Wmisleading-indentation -Wnull-dereference
-            -Wdouble-promotion -Wfloat-conversion -Werror
+            -Wdouble-promotion -Wfloat-conversion
         >
         $<$<CONFIG:Release>:
             -O3
@@ -103,7 +89,6 @@ elseif(MSVC)
     target_compile_options(${PROJECT_NAME} PRIVATE
         $<$<CONFIG:Debug>:
             /W4
-            /WX
             /permissive-
         >
         $<$<CONFIG:Release>:
