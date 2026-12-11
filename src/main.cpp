@@ -6,8 +6,10 @@
 #include <numbers>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 #include <cstdint>
@@ -220,10 +222,14 @@ namespace myApp {
         std::vector<Vector3> vertices;
         std::vector<Vector3> normals;
         std::vector<Face> faces;
+        std::vector<char> faceHasNormals;
 
         auto resolveIndex = [](int index, std::size_t count) {
             return index > 0 ? index - 1 : static_cast<int>(count) + index;
         };
+
+        Color currentColor{150, 250, 155, 255};
+        std::map<std::string, Color> materials;
 
         std::ifstream in(filename);
         std::string line;
@@ -245,6 +251,64 @@ namespace myApp {
                 float z = 0.0f;
                 ss >> x >> y >> z;
                 normals.push_back(Vector3{x, y, z});
+            } else if (prefix == "mtllib") {
+                std::string mtlName;
+                ss >> mtlName;
+                std::string mtlPath = mtlName;
+                std::size_t slash = filename.find_last_of("/\\");
+                if (slash != std::string::npos) {
+                    std::string dir = filename.substr(0, slash + 1);
+                    if (mtlPath.rfind("./", 0) == 0) {
+                        mtlPath = dir + mtlPath.substr(2);
+                    } else if (mtlPath[0] != '/' && !(mtlPath.size() > 1 && mtlPath[1] == ':')) {
+                        mtlPath = dir + mtlPath;
+                    }
+                } else if (mtlPath.rfind("./", 0) == 0) {
+                    mtlPath = mtlPath.substr(2);
+                }
+
+                std::ifstream mtlIn(mtlPath);
+                std::string mtlLine;
+                std::string currentMaterial;
+                while (std::getline(mtlIn, mtlLine)) {
+                    std::stringstream mss(mtlLine);
+                    std::string mprefix;
+                    if (!(mss >> mprefix)) {
+                        continue;
+                    }
+                    if (mprefix == "newmtl") {
+                        mss >> currentMaterial;
+                        materials[currentMaterial] = Color{150, 250, 155, 255};
+                    } else if (mprefix == "Kd" && !currentMaterial.empty()) {
+                        float r = 0.0f;
+                        float g = 0.0f;
+                        float b = 0.0f;
+                        mss >> r >> g >> b;
+                        auto channel = [](float value) {
+                            return static_cast<uint8_t>(std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f));
+                        };
+                        materials[currentMaterial] = Color{channel(r), channel(g), channel(b), 255};
+                    }
+                }
+            } else if (prefix == "usemtl") {
+                std::string material;
+                ss >> material;
+                auto materialIt = materials.find(material);
+                if (materialIt != materials.end()) {
+                    currentColor = materialIt->second;
+                } else if (material == "yellow") {
+                    currentColor = Color{255, 255, 0, 255};
+                } else if (material == "red") {
+                    currentColor = Color{220, 30, 30, 255};
+                } else if (material == "black") {
+                    currentColor = Color{0, 0, 0, 255};
+                } else if (material == "white") {
+                    currentColor = Color{255, 255, 255, 255};
+                } else if (material == "dkgrey") {
+                    currentColor = Color{64, 64, 64, 255};
+                } else if (material == "glass") {
+                    currentColor = Color{140, 190, 215, 255};
+                }
             } else if (prefix == "f") {
                 std::vector<int> idx;
                 std::vector<int> nidx;
@@ -293,7 +357,35 @@ namespace myApp {
                             triNormals = {normals[triNormalsIdx[0]], normals[triNormalsIdx[1]], normals[triNormalsIdx[2]]};
                         }
                     }
-                    faces.push_back(Face(triVertices, triNormals, Color{150, 250, 155, 255}));
+                    faces.push_back(Face(triVertices, triNormals, currentColor));
+                    faceHasNormals.push_back(hasNormals ? 1 : 0);
+                }
+            }
+        }
+
+        std::map<std::tuple<float, float, float>, Vector3> smoothNormals;
+        for (const auto& face : faces) {
+            Vector3 faceNormal = (face.vertices[1] - face.vertices[0]).cross(face.vertices[2] - face.vertices[0]);
+            for (const auto& vert : face.vertices) {
+                auto key = std::tuple<float, float, float>{vert.x, vert.y, vert.z};
+                smoothNormals[key] = smoothNormals[key] + faceNormal;
+            }
+        }
+        for (auto& entry : smoothNormals) {
+            float length = std::sqrt(entry.second.dot(entry.second));
+            if (length > 1e-12f) {
+                entry.second = Vector3{entry.second.x / length, entry.second.y / length, entry.second.z / length};
+            }
+        }
+        for (std::size_t i = 0; i < faces.size(); ++i) {
+            if (faceHasNormals[i]) {
+                continue;
+            }
+            for (int j = 0; j < 3; ++j) {
+                auto key = std::tuple<float, float, float>{faces[i].vertices[j].x, faces[i].vertices[j].y, faces[i].vertices[j].z};
+                auto it = smoothNormals.find(key);
+                if (it != smoothNormals.end()) {
+                    faces[i].normals[j] = it->second;
                 }
             }
         }
@@ -338,7 +430,54 @@ namespace myApp {
         return result;
     }
 
-    bool raycastShadow(const Vector3& origin, const Vector3& lightPos, const std::vector<std::vector<Face>>& worldFigures, int selfFigureIndex) {
+    struct FigureBounds {
+        Vector3 min{};
+        Vector3 max{};
+        Vector3 center{};
+        float radius = 0.0f;
+    };
+
+    bool rayHitsSphere(const Vector3& origin, const Vector3& direction, const Vector3& center, float radius, float maxDistance) {
+        Vector3 oc = origin - center;
+        float b = oc.dot(direction);
+        float thc2 = radius * radius - (oc.dot(oc) - b * b);
+        if (thc2 < 0.0f) {
+            return false;
+        }
+        float thc = std::sqrt(thc2);
+        return -b + thc >= 0.0f && -b - thc <= maxDistance;
+    }
+
+    bool rayHitsAabb(const Vector3& origin, const Vector3& direction, const Vector3& min, const Vector3& max, float maxDistance) {
+        std::array<float, 3> originV{origin.x, origin.y, origin.z};
+        std::array<float, 3> directionV{direction.x, direction.y, direction.z};
+        std::array<float, 3> minV{min.x, min.y, min.z};
+        std::array<float, 3> maxV{max.x, max.y, max.z};
+        float tmin = 0.0f;
+        float tmax = maxDistance;
+        for (int i = 0; i < 3; ++i) {
+            if (std::abs(directionV[i]) < 1e-12f) {
+                if (originV[i] < minV[i] || originV[i] > maxV[i]) {
+                    return false;
+                }
+            } else {
+                float inv = 1.0f / directionV[i];
+                float t1 = (minV[i] - originV[i]) * inv;
+                float t2 = (maxV[i] - originV[i]) * inv;
+                if (t1 > t2) {
+                    std::swap(t1, t2);
+                }
+                tmin = std::max(tmin, t1);
+                tmax = std::min(tmax, t2);
+                if (tmin > tmax) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    bool raycastShadow(const Vector3& origin, const Vector3& lightPos, const std::vector<std::vector<Face>>& worldFigures, const std::vector<FigureBounds>& figureBounds, int selfFigureIndex) {
         Vector3 direction = lightPos - origin;
         float maxDistance = std::sqrt(direction.dot(direction));
         if (maxDistance < 1e-12f) {
@@ -348,6 +487,13 @@ namespace myApp {
 
         for (std::size_t figureIndex = 0; figureIndex < worldFigures.size(); ++figureIndex) {
             if (static_cast<int>(figureIndex) == selfFigureIndex) {
+                continue;
+            }
+            const auto& bounds = figureBounds[figureIndex];
+            if (!rayHitsSphere(origin, direction, bounds.center, bounds.radius, maxDistance)) {
+                continue;
+            }
+            if (!rayHitsAabb(origin, direction, bounds.min, bounds.max, maxDistance)) {
                 continue;
             }
             for (const auto& face : worldFigures[figureIndex]) {
@@ -533,6 +679,32 @@ namespace myApp {
             for (const auto& figure : figures) {
                 worldFigures.push_back(figure.worldFaces());
             }
+            std::vector<FigureBounds> figureBounds;
+            for (const auto& worldFigure : worldFigures) {
+                FigureBounds bounds;
+                if (!worldFigure.empty()) {
+                    bounds.min = worldFigure[0].vertices[0];
+                    bounds.max = bounds.min;
+                    for (const auto& face : worldFigure) {
+                        for (const auto& vert : face.vertices) {
+                            bounds.min.x = std::min(bounds.min.x, vert.x);
+                            bounds.min.y = std::min(bounds.min.y, vert.y);
+                            bounds.min.z = std::min(bounds.min.z, vert.z);
+                            bounds.max.x = std::max(bounds.max.x, vert.x);
+                            bounds.max.y = std::max(bounds.max.y, vert.y);
+                            bounds.max.z = std::max(bounds.max.z, vert.z);
+                        }
+                    }
+                    bounds.center = Vector3{(bounds.min.x + bounds.max.x) / 2.0f, (bounds.min.y + bounds.max.y) / 2.0f, (bounds.min.z + bounds.max.z) / 2.0f};
+                    for (const auto& face : worldFigure) {
+                        for (const auto& vert : face.vertices) {
+                            Vector3 d = vert - bounds.center;
+                            bounds.radius = std::max(bounds.radius, std::sqrt(d.dot(d)));
+                        }
+                    }
+                }
+                figureBounds.push_back(bounds);
+            }
             for (std::size_t figureIndex = 0; figureIndex < worldFigures.size(); ++figureIndex) {
                 for (auto& face : worldFigures[figureIndex]) {
                     auto vertices = face.transform(view);
@@ -589,7 +761,7 @@ namespace myApp {
                                 if (pz < zVec[index]) {
                                     auto [worldPos, normal] = interpolate(vertices[0], vertices[1], vertices[2], face.vertices[0], face.vertices[1], face.vertices[2], face.normals[0], face.normals[1], face.normals[2], invW[0], invW[1], invW[2], point);
                                     Vector3 shadowOrigin{worldPos.x + normal.x * 1.0f, worldPos.y + normal.y * 1.0f, worldPos.z + normal.z * 1.0f};
-                                    bool shadowed = raycastShadow(shadowOrigin, light.position, worldFigures, static_cast<int>(figureIndex));
+                                    bool shadowed = raycastShadow(shadowOrigin, light.position, worldFigures, figureBounds, static_cast<int>(figureIndex));
                                     zVec[index] = pz;
                                     pixels[index] = light.getColor(face.colour, normal, worldPos, camera.position, shadowed);
                                 }
@@ -641,18 +813,21 @@ public:
     myApp::Camera camera;
     myApp::Light light{myApp::Vector3{-220.0f, 80.0f, -300.0f}, myApp::Color{255, 255, 255, 255}};
     static std::vector<myApp::Figure> makeTestScene() {
-        auto teapotFaces = myApp::fitAndPlace(myApp::loadObj("teapot.obj"), 250.0f, myApp::Vector3{0.0f, 0.0f, -400.0f});
+        auto shuttleFaces = myApp::fitAndPlace(myApp::loadObj("shuttle.obj"), 250.0f, myApp::Vector3{0.0f, 0.0f, 0.0f});
+        myApp::Figure shuttle(shuttleFaces);
+        shuttle.position = myApp::Vector3{0.0f, 0.0f, -400.0f};
+        shuttle.angleX = -90.0f;
 
-        myApp::Vector3 ground0{-250.0f, -62.0f, -250.0f};
-        myApp::Vector3 ground1{250.0f, -62.0f, -250.0f};
-        myApp::Vector3 ground2{250.0f, -62.0f, -550.0f};
-        myApp::Vector3 ground3{-250.0f, -62.0f, -550.0f};
+        myApp::Vector3 ground0{-250.0f, -48.0f, -250.0f};
+        myApp::Vector3 ground1{250.0f, -48.0f, -250.0f};
+        myApp::Vector3 ground2{250.0f, -48.0f, -550.0f};
+        myApp::Vector3 ground3{-250.0f, -48.0f, -550.0f};
         std::array<myApp::Vector3, 3> groundNormals{myApp::Vector3{0.0f, 1.0f, 0.0f}, myApp::Vector3{0.0f, 1.0f, 0.0f}, myApp::Vector3{0.0f, 1.0f, 0.0f}};
         std::vector<myApp::Face> groundFaces;
         groundFaces.push_back(myApp::Face{{ground0, ground1, ground2}, groundNormals, myApp::Color{120, 120, 120, 255}});
         groundFaces.push_back(myApp::Face{{ground0, ground2, ground3}, groundNormals, myApp::Color{120, 120, 120, 255}});
 
-        return {myApp::Figure(teapotFaces), myApp::Figure(groundFaces)};
+        return {std::move(shuttle), myApp::Figure(groundFaces)};
     }
 
     std::vector<myApp::Figure> scene{makeTestScene()};
