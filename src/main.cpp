@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <numbers>
 #include <cstring>
@@ -337,7 +338,7 @@ namespace myApp {
         return result;
     }
 
-    bool raycastShadow(const Vector3& origin, const Vector3& lightPos, const std::vector<Face>& faces, int skipIndex) {
+    bool raycastShadow(const Vector3& origin, const Vector3& lightPos, const std::vector<std::vector<Face>>& worldFigures, int selfFigureIndex) {
         Vector3 direction = lightPos - origin;
         float maxDistance = std::sqrt(direction.dot(direction));
         if (maxDistance < 1e-12f) {
@@ -345,32 +346,33 @@ namespace myApp {
         }
         direction = Vector3{direction.x / maxDistance, direction.y / maxDistance, direction.z / maxDistance};
 
-        for (std::size_t i = 0; i < faces.size(); ++i) {
-            if (static_cast<int>(i) == skipIndex) {
+        for (std::size_t figureIndex = 0; figureIndex < worldFigures.size(); ++figureIndex) {
+            if (static_cast<int>(figureIndex) == selfFigureIndex) {
                 continue;
             }
-            const auto& face = faces[i];
-            Vector3 edge1 = face.vertices[1] - face.vertices[0];
-            Vector3 edge2 = face.vertices[2] - face.vertices[0];
-            Vector3 pvec = direction.cross(edge2);
-            float det = edge1.dot(pvec);
-            if (std::abs(det) < 1e-12f) {
-                continue;
-            }
-            float invDet = 1.0f / det;
-            Vector3 tvec = origin - face.vertices[0];
-            float u = tvec.dot(pvec) * invDet;
-            if (u < 0.0f || u > 1.0f) {
-                continue;
-            }
-            Vector3 qvec = tvec.cross(edge1);
-            float v = direction.dot(qvec) * invDet;
-            if (v < 0.0f || u + v > 1.0f) {
-                continue;
-            }
-            float t = edge2.dot(qvec) * invDet;
-            if (t > 0.1f && t < maxDistance) {
-                return true;
+            for (const auto& face : worldFigures[figureIndex]) {
+                Vector3 edge1 = face.vertices[1] - face.vertices[0];
+                Vector3 edge2 = face.vertices[2] - face.vertices[0];
+                Vector3 pvec = direction.cross(edge2);
+                float det = edge1.dot(pvec);
+                if (std::abs(det) < 1e-12f) {
+                    continue;
+                }
+                float invDet = 1.0f / det;
+                Vector3 tvec = origin - face.vertices[0];
+                float u = tvec.dot(pvec) * invDet;
+                if (u < 0.0f || u > 1.0f) {
+                    continue;
+                }
+                Vector3 qvec = tvec.cross(edge1);
+                float v = direction.dot(qvec) * invDet;
+                if (v < 0.0f || u + v > 1.0f) {
+                    continue;
+                }
+                float t = edge2.dot(qvec) * invDet;
+                if (t > 0.1f && t < maxDistance) {
+                    return true;
+                }
             }
         }
         return false;
@@ -527,71 +529,75 @@ namespace myApp {
         void draw(const std::vector<Figure>& figures, Camera& camera, const Light& light) {
             Mat4 projection = camera.projection(static_cast<float>(width) / static_cast<float>(height));
             Mat4 view = camera.view();
-            std::vector<Face> worldFaces;
+            std::vector<std::vector<Face>> worldFigures;
             for (const auto& figure : figures) {
-                for (auto& face : figure.worldFaces()) {
-                    worldFaces.push_back(std::move(face));
-                }
+                worldFigures.push_back(figure.worldFaces());
             }
-            for (std::size_t faceIndex = 0; faceIndex < worldFaces.size(); ++faceIndex) {
-                auto& face = worldFaces[faceIndex];
-                auto vertices = face.transform(view);
-                bool behindCamera = false;
-                for (auto& vert : vertices) {
-                    if (vert.z >= -camera.nearPlane) {
-                        behindCamera = true;
-                        break;
+            for (std::size_t figureIndex = 0; figureIndex < worldFigures.size(); ++figureIndex) {
+                for (auto& face : worldFigures[figureIndex]) {
+                    auto vertices = face.transform(view);
+                    bool behindCamera = false;
+                    for (auto& vert : vertices) {
+                        if (vert.z >= -camera.nearPlane) {
+                            behindCamera = true;
+                            break;
+                        }
                     }
-                }
-                if (behindCamera) {
-                    continue;
-                }
-                std::array<float, 3> invW{1.0f / -vertices[0].z, 1.0f / -vertices[1].z, 1.0f / -vertices[2].z};
-                for (auto& vert : vertices) {
-                    vert = projection * vert;
-                    vert.x = static_cast<float>(width) / 2.0f + vert.x * static_cast<float>(width) / 2.0f;
-                    vert.y = static_cast<float>(height) / 2.0f - vert.y * static_cast<float>(height) / 2.0f; // минус для разворота y оси вверх
-                }
-                float x1 = vertices[0].x;
-                float y1 = vertices[0].y;
-                float x2 = vertices[1].x;
-                float y2 = vertices[1].y;
-                float x3 = vertices[2].x;
-                float y3 = vertices[2].y;
+                    if (behindCamera) {
+                        continue;
+                    }
+                    Vector3 viewNormal = (vertices[1] - vertices[0]).cross(vertices[2] - vertices[0]);
+                    Vector3 viewCenter{(vertices[0].x + vertices[1].x + vertices[2].x) / 3.0f, (vertices[0].y + vertices[1].y + vertices[2].y) / 3.0f, (vertices[0].z + vertices[1].z + vertices[2].z) / 3.0f};
+                    if (viewNormal.dot(viewCenter) >= 0.0f) {
+                        continue;
+                    }
+                    std::array<float, 3> invW{1.0f / -vertices[0].z, 1.0f / -vertices[1].z, 1.0f / -vertices[2].z};
+                    for (auto& vert : vertices) {
+                        vert = projection * vert;
+                        vert.x = static_cast<float>(width) / 2.0f + vert.x * static_cast<float>(width) / 2.0f;
+                        vert.y = static_cast<float>(height) / 2.0f - vert.y * static_cast<float>(height) / 2.0f; // минус для разворота y оси вверх
+                    }
+                    float x1 = vertices[0].x;
+                    float y1 = vertices[0].y;
+                    float x2 = vertices[1].x;
+                    float y2 = vertices[1].y;
+                    float x3 = vertices[2].x;
+                    float y3 = vertices[2].y;
 
-                int minX = std::max(0, static_cast<int>(std::floor(std::min({x1, x2, x3}))));
-                int maxX = std::min(width - 1, static_cast<int>(std::ceil(std::max({x1, x2, x3}))));
-                int minY = std::max(0, static_cast<int>(std::floor(std::min({y1, y2, y3}))));
-                int maxY = std::min(height - 1, static_cast<int>(std::ceil(std::max({y1, y2, y3}))));
+                    int minX = std::max(0, static_cast<int>(std::floor(std::min({x1, x2, x3}))));
+                    int maxX = std::min(width - 1, static_cast<int>(std::ceil(std::max({x1, x2, x3}))));
+                    int minY = std::max(0, static_cast<int>(std::floor(std::min({y1, y2, y3}))));
+                    int maxY = std::min(height - 1, static_cast<int>(std::ceil(std::max({y1, y2, y3}))));
 
-                if (minX > maxX || minY > maxY) {
-                    continue;
-                }
+                    if (minX > maxX || minY > maxY) {
+                        continue;
+                    }
 
-                Vector3 n12 = norm2d(vertices[0], vertices[1]); // нормали 
-                Vector3 n23 = norm2d(vertices[1], vertices[2]);
-                Vector3 n31 = norm2d(vertices[2], vertices[0]);
+                    Vector3 n12 = norm2d(vertices[0], vertices[1]); // нормали 
+                    Vector3 n23 = norm2d(vertices[1], vertices[2]);
+                    Vector3 n31 = norm2d(vertices[2], vertices[0]);
 
-                for (int y = minY; y <= maxY; ++y) {
-                    for (int x = minX; x <= maxX; ++x) {
-                        float px = static_cast<float>(x) + 0.5f;
-                        float py = static_cast<float>(y) + 0.5f;
+                    for (int y = minY; y <= maxY; ++y) {
+                        for (int x = minX; x <= maxX; ++x) {
+                            float px = static_cast<float>(x) + 0.5f;
+                            float py = static_cast<float>(y) + 0.5f;
 
-                        Vector3 point{px, py, 0.0f};
-                        if (isInner(n12, n23, n31, vertices[0], vertices[1], vertices[2], point)) {
-                            float pz = getZ(vertices[0], vertices[1], vertices[2], px, py);
-                            int index = y * width + x;
-                            if (pz < zVec[index]) {
-                                auto [worldPos, normal] = interpolate(vertices[0], vertices[1], vertices[2], face.vertices[0], face.vertices[1], face.vertices[2], face.normals[0], face.normals[1], face.normals[2], invW[0], invW[1], invW[2], point);
-                                Vector3 shadowOrigin{worldPos.x + normal.x * 1.0f, worldPos.y + normal.y * 1.0f, worldPos.z + normal.z * 1.0f};
-                                bool shadowed = raycastShadow(shadowOrigin, light.position, worldFaces, static_cast<int>(faceIndex));
-                                zVec[index] = pz;
-                                pixels[index] = light.getColor(face.colour, normal, worldPos, camera.position, shadowed);
+                            Vector3 point{px, py, 0.0f};
+                            if (isInner(n12, n23, n31, vertices[0], vertices[1], vertices[2], point)) {
+                                float pz = getZ(vertices[0], vertices[1], vertices[2], px, py);
+                                int index = y * width + x;
+                                if (pz < zVec[index]) {
+                                    auto [worldPos, normal] = interpolate(vertices[0], vertices[1], vertices[2], face.vertices[0], face.vertices[1], face.vertices[2], face.normals[0], face.normals[1], face.normals[2], invW[0], invW[1], invW[2], point);
+                                    Vector3 shadowOrigin{worldPos.x + normal.x * 1.0f, worldPos.y + normal.y * 1.0f, worldPos.z + normal.z * 1.0f};
+                                    bool shadowed = raycastShadow(shadowOrigin, light.position, worldFigures, static_cast<int>(figureIndex));
+                                    zVec[index] = pz;
+                                    pixels[index] = light.getColor(face.colour, normal, worldPos, camera.position, shadowed);
+                                }
                             }
                         }
                     }
                 }
-            } 
+            }
         }
 
         //Загрузка на экран - код Raylib, к нашей задаче не относится.
@@ -657,19 +663,32 @@ public:
     }
 
     void run() {
+        int frameCount = 0;
+        float frameTimeSum = 0.0f;
         while (!WindowShouldClose()) {
-            this->update();
+            float dt = GetFrameTime();
+            this->update(dt);
             BeginDrawing();
             ClearBackground(BLACK);
             this->draw();
             EndDrawing();
+
+            frameTimeSum += dt;
+            ++frameCount;
+            if (frameTimeSum >= 1.0f) {
+                float average = frameTimeSum / static_cast<float>(frameCount);
+                std::printf("frame time: %.3f ms (%.1f fps)\n", static_cast<double>(average * 1000.0f), static_cast<double>(1.0f / average));
+                std::fflush(stdout);
+                frameCount = 0;
+                frameTimeSum = 0.0f;
+            }
         }
         zBuffer.unload();
         CloseWindow();
     }
 
-    void update() {
-        float speed = 100.0f * GetFrameTime();
+    void update(float dt) {
+        float speed = 100.0f * dt;
 
         if (IsKeyDown(KEY_A)) {
             camera.position.x -= speed;
