@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 #include <cstdint>
+#include <cstddef>
 
 #include "raylib.h"
 
@@ -218,11 +219,19 @@ namespace myApp {
         }
     }
 
-    std::vector<Face> loadObj(const std::string& filename) {
+    struct ObjGroup {
+        std::string name;
+        std::vector<Face> faces;
+    };
+
+    std::vector<ObjGroup> loadObjGroups(const std::string& filename) {
         std::vector<Vector3> vertices;
         std::vector<Vector3> normals;
         std::vector<Face> faces;
         std::vector<char> faceHasNormals;
+        std::vector<ObjGroup> groups;
+        std::string groupName;
+        std::size_t groupStart = 0;
 
         auto resolveIndex = [](int index, std::size_t count) {
             return index > 0 ? index - 1 : static_cast<int>(count) + index;
@@ -239,7 +248,15 @@ namespace myApp {
             if (!(ss >> prefix)) {
                 continue;
             }
-            if (prefix == "v") {
+            if (prefix == "o") {
+                std::string name;
+                ss >> name;
+                if (faces.size() > groupStart) {
+                    groups.push_back(ObjGroup{groupName, std::vector<Face>(faces.begin() + static_cast<std::ptrdiff_t>(groupStart), faces.end())});
+                    groupStart = faces.size();
+                }
+                groupName = name;
+            } else if (prefix == "v") {
                 float x = 0.0f;
                 float y = 0.0f;
                 float z = 0.0f;
@@ -390,6 +407,18 @@ namespace myApp {
             }
         }
 
+        if (faces.size() > groupStart) {
+            groups.push_back(ObjGroup{groupName, std::vector<Face>(faces.begin() + static_cast<std::ptrdiff_t>(groupStart), faces.end())});
+        }
+        return groups;
+    }
+
+    // Одна фигура из всего файла: порядок вершин выправляется по знаку объёма, как для замкнутой модели.
+    std::vector<Face> loadObj(const std::string& filename) {
+        std::vector<Face> faces;
+        for (auto& group : loadObjGroups(filename)) {
+            faces.insert(faces.end(), group.faces.begin(), group.faces.end());
+        }
         fixWinding(faces);
         return faces;
     }
@@ -595,9 +624,9 @@ namespace myApp {
         }
 
         Color getColor(Color baseColor, Vector3 normal, Vector3 worldPos, Vector3 camPos, bool shadowed) const {
-            const float ambient = 0.19f;
+            const float ambient = 0.23f;
             const float Ibase = 0.6f;
-            const float lightScale = 175.0f;
+            const float lightScale = 30000.0f;
             const float falloffPower = 1.5f;
             const float alphaPower = 4.0f;
 
@@ -669,7 +698,16 @@ namespace myApp {
             }
         }
         void clear(){
-            std::memset(static_cast<void*>(pixels.data()), 0, pixels.size() * sizeof(Color));
+            const Color skyTop{96, 148, 208, 255};
+            const Color skyBottom{206, 222, 234, 255};
+            auto mix = [](uint8_t a, uint8_t b, float t) {
+                return static_cast<uint8_t>(std::lround(static_cast<float>(a) + (static_cast<float>(b) - static_cast<float>(a)) * t));
+            };
+            for (int y = 0; y < height; ++y) {
+                float t = height > 1 ? static_cast<float>(y) / static_cast<float>(height - 1) : 0.0f;
+                Color row{mix(skyTop.r, skyBottom.r, t), mix(skyTop.g, skyBottom.g, t), mix(skyTop.b, skyBottom.b, t), 255};
+                std::fill(pixels.begin() + y * width, pixels.begin() + (y + 1) * width, row);
+            }
             std::fill(zVec.begin(), zVec.end(), std::numeric_limits<float>::infinity());
         }
         void draw(const std::vector<Figure>& figures, Camera& camera, const Light& light) {
@@ -804,37 +842,93 @@ namespace myApp {
 
 }
 
+// Отсчёт временной сетки: положение и три угла шаттла, источник света, наблюдатель и три угла обзора.
+struct SceneSample {
+    float time = 0.0f;
+    myApp::Vector3 shuttlePosition{};
+    float shuttleAngleX = -90.0f;
+    float shuttleAngleY = 0.0f;
+    float shuttleAngleZ = 0.0f;
+    myApp::Vector3 lightPosition{};
+    myApp::Vector3 cameraPosition{};
+    float cameraAngleX = 0.0f;
+    float cameraAngleY = 0.0f;
+    float cameraAngleZ = 0.0f;
+};
+
+std::vector<SceneSample> loadSceneSamples(const std::string& filename) {
+    std::vector<SceneSample> samples;
+    std::ifstream in(filename);
+    std::string line;
+    while (std::getline(in, line)) {
+        std::stringstream ss(line);
+        SceneSample sample;
+        bool complete = static_cast<bool>(ss >> sample.time
+            >> sample.shuttlePosition.x >> sample.shuttlePosition.y >> sample.shuttlePosition.z
+            >> sample.shuttleAngleX >> sample.shuttleAngleY >> sample.shuttleAngleZ
+            >> sample.lightPosition.x >> sample.lightPosition.y >> sample.lightPosition.z
+            >> sample.cameraPosition.x >> sample.cameraPosition.y >> sample.cameraPosition.z
+            >> sample.cameraAngleX >> sample.cameraAngleY >> sample.cameraAngleZ);
+        if (complete) {
+            samples.push_back(sample);
+        }
+    }
+    return samples;
+}
+
 class App {
 public:
     int WINDOW_WIDTH = 800;
     int WINDOW_HEIGHT = 450;
 
+    static constexpr const char* SHUTTLE_MODEL = "assets/cessna.obj";
+    static constexpr const char* AIRFIELD_MODEL = "assets/airfield.obj";
+    static constexpr const char* SAMPLES_FILE = "assets/frames.txt";
+    static constexpr float SHUTTLE_SIZE = 250.0f;
+
     myApp::ZBuffer zBuffer;
     myApp::Camera camera;
     myApp::Light light{myApp::Vector3{-220.0f, 80.0f, -300.0f}, myApp::Color{255, 255, 255, 255}};
-    static std::vector<myApp::Figure> makeTestScene() {
-        auto shuttleFaces = myApp::fitAndPlace(myApp::loadObj("shuttle.obj"), 250.0f, myApp::Vector3{0.0f, 0.0f, 0.0f});
-        myApp::Figure shuttle(shuttleFaces);
-        shuttle.position = myApp::Vector3{0.0f, 0.0f, -400.0f};
-        shuttle.angleX = -90.0f;
+    std::vector<myApp::Figure> scene; // Первая фигура - шаттл, дальше статичное окружение.
+    std::vector<SceneSample> samples;
+    std::size_t sampleIndex = 0;
+    float sampleClock = 0.0f;
+    float sampleDuration = 0.05f;
 
-        myApp::Vector3 ground0{-250.0f, -48.0f, -250.0f};
-        myApp::Vector3 ground1{250.0f, -48.0f, -250.0f};
-        myApp::Vector3 ground2{250.0f, -48.0f, -550.0f};
-        myApp::Vector3 ground3{-250.0f, -48.0f, -550.0f};
-        std::array<myApp::Vector3, 3> groundNormals{myApp::Vector3{0.0f, 1.0f, 0.0f}, myApp::Vector3{0.0f, 1.0f, 0.0f}, myApp::Vector3{0.0f, 1.0f, 0.0f}};
-        std::vector<myApp::Face> groundFaces;
-        groundFaces.push_back(myApp::Face{{ground0, ground1, ground2}, groundNormals, myApp::Color{120, 120, 120, 255}});
-        groundFaces.push_back(myApp::Face{{ground0, ground2, ground3}, groundNormals, myApp::Color{120, 120, 120, 255}});
-
-        return {std::move(shuttle), myApp::Figure(groundFaces)};
-    }
-
-    std::vector<myApp::Figure> scene{makeTestScene()};
-
-    App() : zBuffer(WINDOW_WIDTH, WINDOW_HEIGHT) {
+    App() : zBuffer(WINDOW_WIDTH, WINDOW_HEIGHT), samples(loadSceneSamples(SAMPLES_FILE)) {
         InitWindow(WINDOW_WIDTH, WINDOW_HEIGHT, "raylib template");
         SetTargetFPS(60);
+
+        scene.push_back(myApp::Figure(myApp::fitAndPlace(myApp::loadObj(SHUTTLE_MODEL), SHUTTLE_SIZE, myApp::Vector3{0.0f, 0.0f, 0.0f})));
+        for (const auto& group : myApp::loadObjGroups(AIRFIELD_MODEL)) {
+            scene.push_back(myApp::Figure(group.faces));
+        }
+
+        if (samples.empty()) {
+            std::printf("no samples in %s\n", SAMPLES_FILE);
+            std::fflush(stdout);
+        } else if (samples.size() > 1) {
+            sampleDuration = std::max(samples[1].time - samples[0].time, 0.001f);
+        }
+        applySample();
+    }
+
+    void applySample() {
+        if (samples.empty() || scene.empty()) {
+            return;
+        }
+        const SceneSample& sample = samples[sampleIndex];
+        scene[0].position = sample.shuttlePosition;
+        scene[0].angleX = sample.shuttleAngleX;
+        scene[0].angleY = sample.shuttleAngleY;
+        scene[0].angleZ = sample.shuttleAngleZ;
+
+        light.position = sample.lightPosition;
+
+        camera.position = sample.cameraPosition;
+        camera.angleX = sample.cameraAngleX;
+        camera.angleY = sample.cameraAngleY;
+        camera.angleZ = sample.cameraAngleZ;
     }
 
     void run() {
@@ -863,26 +957,15 @@ public:
     }
 
     void update(float dt) {
-        float speed = 100.0f * dt;
-
-        if (IsKeyDown(KEY_A)) {
-            camera.position.x -= speed;
+        if (samples.empty()) {
+            return;
         }
-        if (IsKeyDown(KEY_D)) {
-            camera.position.x += speed;
+        sampleClock += dt;
+        while (sampleClock >= sampleDuration) {
+            sampleClock -= sampleDuration;
+            sampleIndex = (sampleIndex + 1) % samples.size();
         }
-        if (IsKeyDown(KEY_W)) {
-            camera.position.y += speed;
-        }
-        if (IsKeyDown(KEY_S)) {
-            camera.position.y -= speed;
-        }
-        if (IsKeyDown(KEY_E)) {
-            camera.position.z -= speed;
-        }
-        if (IsKeyDown(KEY_Q)) {
-            camera.position.z += speed;
-        }
+        applySample();
     }
 
     void draw() {
